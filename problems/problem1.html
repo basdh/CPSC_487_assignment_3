@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>CPSC 487/587</title>
+    <script src="https://polyfill.io/v3/polyfill.min.js?features=es6"></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/lil-gui@0.19.1/dist/lil-gui.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/10.3.0/math.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/quaternion@1.5.1/quaternion.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/numeric@1.2.6/numeric-1.2.6.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/stats.js@0.17.0/build/stats.min.js"></script>
+    <script type="importmap">
+        {
+            "imports": {
+              "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+              "three/": "https://unpkg.com/three@0.160.0/"
+            }
+        }
+    </script>
+</head>
+<body>
+<script type="module">
+    import {get_default_lil_gui, ThreeEngine, refresh_displays} from "../js/utils/utils_three.js";
+
+    function clamp(x, lo, hi) {
+        return Math.max(lo, Math.min(hi, x));
+    }
+
+    function mat3Identity() {
+        return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    }
+
+    function mat3Transpose(A) {
+        return [
+            [A[0][0], A[1][0], A[2][0]],
+            [A[0][1], A[1][1], A[2][1]],
+            [A[0][2], A[1][2], A[2][2]]
+        ];
+    }
+
+    function mat3Mul(A, B) {
+        const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+        for (let i = 0; i < 3; i++) {
+            for (let j = 0; j < 3; j++) {
+                C[i][j] = A[i][0] * B[0][j] + A[i][1] * B[1][j] + A[i][2] * B[2][j];
+            }
+        }
+        return C;
+    }
+
+    function mat3MulVec(A, v) {
+        return [
+            A[0][0] * v[0] + A[0][1] * v[1] + A[0][2] * v[2],
+            A[1][0] * v[0] + A[1][1] * v[1] + A[1][2] * v[2],
+            A[2][0] * v[0] + A[2][1] * v[1] + A[2][2] * v[2]
+        ];
+    }
+
+    function mat3Add(A, B) {
+        return [
+            [A[0][0] + B[0][0], A[0][1] + B[0][1], A[0][2] + B[0][2]],
+            [A[1][0] + B[1][0], A[1][1] + B[1][1], A[1][2] + B[1][2]],
+            [A[2][0] + B[2][0], A[2][1] + B[2][1], A[2][2] + B[2][2]]
+        ];
+    }
+
+    function mat3Scale(A, s) {
+        return [
+            [A[0][0] * s, A[0][1] * s, A[0][2] * s],
+            [A[1][0] * s, A[1][1] * s, A[1][2] * s],
+            [A[2][0] * s, A[2][1] * s, A[2][2] * s]
+        ];
+    }
+
+    function vecAdd(a, b) {
+        return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    }
+
+    function vecSub(a, b) {
+        return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    }
+
+    function vecScale(v, s) {
+        return [v[0] * s, v[1] * s, v[2] * s];
+    }
+
+    function vecNorm(v) {
+        return Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    }
+
+    function hat(v) {
+        return [
+            [0, -v[2], v[1]],
+            [v[2], 0, -v[0]],
+            [-v[1], v[0], 0]
+        ];
+    }
+
+    function so3FromEulerXYZ(rxDeg, ryDeg, rzDeg) {
+        const rx = rxDeg * Math.PI / 180;
+        const ry = ryDeg * Math.PI / 180;
+        const rz = rzDeg * Math.PI / 180;
+
+        const cx = Math.cos(rx), sx = Math.sin(rx);
+        const cy = Math.cos(ry), sy = Math.sin(ry);
+        const cz = Math.cos(rz), sz = Math.sin(rz);
+
+        const Rx = [[1, 0, 0], [0, cx, -sx], [0, sx, cx]];
+        const Ry = [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]];
+        const Rz = [[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]];
+        return mat3Mul(mat3Mul(Rz, Ry), Rx);
+    }
+
+    function logSO3(R) {
+        const trace = R[0][0] + R[1][1] + R[2][2];
+        const cosTheta = clamp((trace - 1) * 0.5, -1, 1);
+        const theta = Math.acos(cosTheta);
+
+        if (theta < 1e-8) {
+            return [0, 0, 0];
+        }
+
+        const scale = theta / (2 * Math.sin(theta));
+        return [
+            scale * (R[2][1] - R[1][2]),
+            scale * (R[0][2] - R[2][0]),
+            scale * (R[1][0] - R[0][1])
+        ];
+    }
+
+    function computeVInv(omega) {
+        const theta = vecNorm(omega);
+        const Om = hat(omega);
+        const Om2 = mat3Mul(Om, Om);
+        const I = mat3Identity();
+
+        if (theta < 1e-6) {
+            return mat3Add(mat3Add(I, mat3Scale(Om, -0.5)), mat3Scale(Om2, 1 / 12));
+        }
+
+        const a = 1 / (theta * theta) - (1 + Math.cos(theta)) / (2 * theta * Math.sin(theta));
+        return mat3Add(mat3Add(I, mat3Scale(Om, -0.5)), mat3Scale(Om2, a));
+    }
+
+    function se3Displacement(TA, TB) {
+        const RA = TA.R;
+        const RB = TB.R;
+        const pA = TA.p;
+        const pB = TB.p;
+
+        const RA_T = mat3Transpose(RA);
+        const Rrel = mat3Mul(RA_T, RB);
+        const prel = mat3MulVec(RA_T, vecSub(pB, pA));
+
+        const omega = logSO3(Rrel);
+        const VInv = computeVInv(omega);
+        const rho = mat3MulVec(VInv, prel);
+        return {omega, rho};
+    }
+
+    function drawFrame(engine, p, R, axisLength, opacity = 1.0) {
+        const ex = vecAdd(p, mat3MulVec(R, [axisLength, 0, 0]));
+        const ey = vecAdd(p, mat3MulVec(R, [0, axisLength, 0]));
+        const ez = vecAdd(p, mat3MulVec(R, [0, 0, axisLength]));
+        engine.draw_debug_vector(p, ex, 0.012, 0.08, 0xff0000, opacity);
+        engine.draw_debug_vector(p, ey, 0.012, 0.08, 0x00aa00, opacity);
+        engine.draw_debug_vector(p, ez, 0.012, 0.08, 0x0000ff, opacity);
+    }
+
+    const engine = ThreeEngine.new_default_3d();
+    const gui = get_default_lil_gui("320px");
+
+    const state = {
+        ax: -0.8, ay: 0.0, az: 0.4,
+        aRx: 0, aRy: 0, aRz: 0,
+        bx: 1.1, by: 0.8, bz: 0.9,
+        bRx: 30, bRy: -35, bRz: 20,
+        translationalWeight: 1.0,
+        rotationalWeight: 1.0,
+        frameAxisLength: 0.45,
+        distance: "0.0000",
+        rotationalPart: "0.0000",
+        translationalPart: "0.0000"
+    };
+
+    const fA = gui.addFolder("Pose A");
+    fA.add(state, "ax", -2, 2, 0.01);
+    fA.add(state, "ay", -2, 2, 0.01);
+    fA.add(state, "az", -2, 2, 0.01);
+    fA.add(state, "aRx", -180, 180, 1);
+    fA.add(state, "aRy", -180, 180, 1);
+    fA.add(state, "aRz", -180, 180, 1);
+
+    const fB = gui.addFolder("Pose B");
+    fB.add(state, "bx", -2, 2, 0.01);
+    fB.add(state, "by", -2, 2, 0.01);
+    fB.add(state, "bz", -2, 2, 0.01);
+    fB.add(state, "bRx", -180, 180, 1);
+    fB.add(state, "bRy", -180, 180, 1);
+    fB.add(state, "bRz", -180, 180, 1);
+
+    const fWeights = gui.addFolder("Distance Weights");
+    fWeights.add(state, "translationalWeight", 0.0, 10.0, 0.01);
+    fWeights.add(state, "rotationalWeight", 0.0, 10.0, 0.01);
+    fWeights.add(state, "frameAxisLength", 0.2, 1.0, 0.01);
+
+    const fReadout = gui.addFolder("Readout");
+    fReadout.add(state, "distance").listen().disable();
+    fReadout.add(state, "rotationalPart").listen().disable();
+    fReadout.add(state, "translationalPart").listen().disable();
+
+    engine.animation_loop(() => {
+        const TA = {
+            R: so3FromEulerXYZ(state.aRx, state.aRy, state.aRz),
+            p: [state.ax, state.ay, state.az]
+        };
+        const TB = {
+            R: so3FromEulerXYZ(state.bRx, state.bRy, state.bRz),
+            p: [state.bx, state.by, state.bz]
+        };
+
+        const twist = se3Displacement(TA, TB);
+        const omegaNorm = vecNorm(twist.omega);
+        const rhoNorm = vecNorm(twist.rho);
+
+        const rotPart = state.rotationalWeight * omegaNorm * omegaNorm;
+        const transPart = state.translationalWeight * rhoNorm * rhoNorm;
+        const d = Math.sqrt(rotPart + transPart);
+
+        state.distance = d.toFixed(4);
+        state.rotationalPart = rotPart.toFixed(4);
+        state.translationalPart = transPart.toFixed(4);
+        refresh_displays(gui);
+
+        drawFrame(engine, TA.p, TA.R, state.frameAxisLength, 1.0);
+        drawFrame(engine, TB.p, TB.R, state.frameAxisLength, 0.75);
+
+        engine.draw_debug_sphere(TA.p, 0.06, 0x0055ff, 0.95, 14);
+        engine.draw_debug_sphere(TB.p, 0.06, 0xff8800, 0.95, 14);
+        engine.draw_debug_line(TA.p, TB.p, false, 0.01, 0x222222, 0.9);
+
+        const rhoWorld = mat3MulVec(TA.R, twist.rho);
+        const omegaWorld = mat3MulVec(TA.R, twist.omega);
+        engine.draw_debug_vector(TA.p, vecAdd(TA.p, vecScale(rhoWorld, 0.35)), 0.02, 0.1, 0xaa00ff, 0.95);
+        engine.draw_debug_vector(TA.p, vecAdd(TA.p, vecScale(omegaWorld, 0.35)), 0.02, 0.1, 0x00aaff, 0.95);
+    });
+
+
+
+</script>
+</body>
+</html>

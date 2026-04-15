@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>CPSC 487/587</title>
+    <script src="https://polyfill.io/v3/polyfill.min.js?features=es6"></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/lil-gui@0.19.1/dist/lil-gui.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/10.3.0/math.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/quaternion@1.5.1/quaternion.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/numeric@1.2.6/numeric-1.2.6.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/stats.js@0.17.0/build/stats.min.js"></script>
+    <script type="importmap">
+        {
+            "imports": {
+              "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+              "three/": "https://unpkg.com/three@0.160.0/"
+            }
+        }
+    </script>
+</head>
+<body>
+<div id="legend" style="position:absolute;left:12px;top:12px;background:rgba(255,255,255,0.85);border:1px solid #d7d9e8;border-radius:8px;padding:8px 10px;z-index:10;font-size:12px;line-height:1.4;">
+    <div><b>Quaternion q</b> controls are in the GUI.</div>
+    <div>Light vectors: <span style="color:#999">i, j, k</span></div>
+    <div>Bold vectors: <span style="color:#d33">f(i)</span>, <span style="color:#2a2">f(j)</span>, <span style="color:#36f">f(k)</span></div>
+    <div>Magenta line: rotation axis.</div>
+</div>
+<div id="panel" style="position:absolute;top:12px;right:12px;width:260px;background:rgba(255,255,255,0.93);border:1px solid #d7d9e8;border-radius:8px;padding:10px;font-size:12px;line-height:1.35;z-index:10;">
+    <h3 style="margin:0 0 6px 0;font-size:14px;">Quaternion Readout</h3>
+    <div id="text"></div>
+    <canvas id="s3Canvas" width="230" height="230" style="width:100%;height:auto;border:1px solid #d7d9e8;border-radius:6px;background:#fff;margin-top:8px;display:block;"></canvas>
+    <div style="color:#555;margin-top:6px;"><b>Point on S<sup>3</sup></b> (projected): unit quaternions satisfy w²+x²+y²+z²=1.</div>
+</div>
+<script type="module">
+    import {get_default_lil_gui, ThreeEngine, refresh_displays} from "../js/utils/utils_three.js";
+
+    const text = document.getElementById("text");
+    const canvas = document.getElementById("s3Canvas");
+    const ctx = canvas.getContext("2d");
+    const engine = ThreeEngine.new_default_3d();
+
+    function normalizeQuaternion(q) {
+        const n = Math.sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+        if (n < 1e-8) {
+            return {w: 1, x: 0, y: 0, z: 0};
+        }
+        return {w: q.w / n, x: q.x / n, y: q.y / n, z: q.z / n};
+    }
+
+    function quaternionToAxisAngle(qIn) {
+        const q = normalizeQuaternion(qIn);
+        const w = Math.max(-1, Math.min(1, q.w));
+        const angle = 2 * Math.acos(w);
+        const s = Math.sqrt(Math.max(0, 1 - w * w));
+        if (s < 1e-7) {
+            return {axis: [1, 0, 0], angle};
+        }
+        return {axis: [q.x / s, q.y / s, q.z / s], angle};
+    }
+
+    function multiplyQuaternions(a, b) {
+        return {
+            w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+            x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        };
+    }
+
+    function conjugateQuaternion(q) {
+        return {w: q.w, x: -q.x, y: -q.y, z: -q.z};
+    }
+
+    // Required function: apply q*v*q^{-1} to a 3D vector.
+    function applyQuaternionToObject(v, qIn) {
+        const q = normalizeQuaternion(qIn);
+        const p = {w: 0, x: v[0], y: v[1], z: v[2]};
+        const qp = multiplyQuaternions(multiplyQuaternions(q, p), conjugateQuaternion(q));
+        return [qp.x, qp.y, qp.z];
+    }
+
+    function slerpQuat(aIn, bIn, t) {
+        let a = normalizeQuaternion(aIn);
+        let b = normalizeQuaternion(bIn);
+        let dot = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+        if (dot < 0) {
+            b = {w: -b.w, x: -b.x, y: -b.y, z: -b.z};
+            dot = -dot;
+        }
+        dot = Math.max(-1, Math.min(1, dot));
+        if (dot > 0.9995) {
+            return normalizeQuaternion({
+                w: a.w + t * (b.w - a.w),
+                x: a.x + t * (b.x - a.x),
+                y: a.y + t * (b.y - a.y),
+                z: a.z + t * (b.z - a.z)
+            });
+        }
+        const theta0 = Math.acos(dot);
+        const theta = theta0 * t;
+        const s0 = Math.cos(theta) - dot * Math.sin(theta) / Math.sin(theta0);
+        const s1 = Math.sin(theta) / Math.sin(theta0);
+        return {w: s0 * a.w + s1 * b.w, x: s0 * a.x + s1 * b.x, y: s0 * a.y + s1 * b.y, z: s0 * a.z + s1 * b.z};
+    }
+
+    function drawS3Projection(q) {
+        const w = canvas.width, h = canvas.height;
+        const cx = w * 0.5, cy = h * 0.5, r = w * 0.38;
+        ctx.clearRect(0, 0, w, h);
+        ctx.strokeStyle = "#ccd0e4";
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
+        ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r);
+        ctx.stroke();
+        const px = cx + r * q.x, py = cy - r * q.y;
+        ctx.fillStyle = q.w >= 0 ? "#1568ff" : "#ff6a00";
+        ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#444";
+        ctx.font = "12px Arial";
+        ctx.fillText("point on S^3 (projected)", 10, 16);
+        ctx.fillText(`z=${q.z.toFixed(3)}, w=${q.w.toFixed(3)}`, 10, h - 10);
+    }
+
+    const state = {
+        w: 1, x: 0, y: 0, z: 0,
+        normalizedQuaternion: "[1.000, 0.000, 0.000, 0.000]",
+        pointOnS3: "(x,y) = (0.000, 0.000)",
+        axisText: "[1.000, 0.000, 0.000]",
+        angleDegText: "0.00 deg",
+        smoothing: 10,
+        flipSign: () => { target = {w: -target.w, x: -target.x, y: -target.y, z: -target.z}; syncSliders(); },
+        q1_w: 1, q1_x: 0, q1_y: 0, q1_z: 0,
+        q2_w: 0, q2_x: 0, q2_y: 1, q2_z: 0,
+        startSlerp: () => { slerpOn = true; slerpT = 0; },
+        slerpSpeed: 0.35
+    };
+
+    let target = normalizeQuaternion({w: state.w, x: state.x, y: state.y, z: state.z});
+    let current = {...target};
+    let slerpOn = false;
+    let slerpT = 0;
+    let lastTime = performance.now();
+
+    const gui = get_default_lil_gui("300px");
+    gui.domElement.style.top = "90px";
+    const qf = gui.addFolder("Quaternion q");
+    qf.add(state, "w", -1.5, 1.5, 0.001).onChange(onQuaternionSlider);
+    qf.add(state, "x", -1.5, 1.5, 0.001).onChange(onQuaternionSlider);
+    qf.add(state, "y", -1.5, 1.5, 0.001).onChange(onQuaternionSlider);
+    qf.add(state, "z", -1.5, 1.5, 0.001).onChange(onQuaternionSlider);
+    qf.add(state, "smoothing", 1, 20, 0.1);
+    qf.add(state, "flipSign").name("Flip Sign (q -> -q)");
+    qf.open();
+
+    const sf = gui.addFolder("SLERP");
+    sf.add(state, "q1_w", -1.5, 1.5, 0.001);
+    sf.add(state, "q1_x", -1.5, 1.5, 0.001);
+    sf.add(state, "q1_y", -1.5, 1.5, 0.001);
+    sf.add(state, "q1_z", -1.5, 1.5, 0.001);
+    sf.add(state, "q2_w", -1.5, 1.5, 0.001);
+    sf.add(state, "q2_x", -1.5, 1.5, 0.001);
+    sf.add(state, "q2_y", -1.5, 1.5, 0.001);
+    sf.add(state, "q2_z", -1.5, 1.5, 0.001);
+    sf.add(state, "slerpSpeed", 0.05, 1.2, 0.01);
+    sf.add(state, "startSlerp").name("Interpolate q1 -> q2");
+
+    const rf = gui.addFolder("Readout");
+    rf.add(state, "normalizedQuaternion").listen().disable();
+    rf.add(state, "pointOnS3").listen().disable();
+    rf.add(state, "axisText").listen().disable();
+    rf.add(state, "angleDegText").listen().disable();
+    rf.open();
+
+    function refreshGui() { refresh_displays(gui); }
+    function syncSliders() {
+        const q = normalizeQuaternion(target);
+        state.w = q.w; state.x = q.x; state.y = q.y; state.z = q.z;
+        refreshGui();
+    }
+    function onQuaternionSlider() {
+        slerpOn = false;
+        target = normalizeQuaternion({w: state.w, x: state.x, y: state.y, z: state.z});
+        syncSliders();
+    }
+
+    function updateReadout(q) {
+        const nq = normalizeQuaternion(q);
+        const aa = quaternionToAxisAngle(nq);
+        const neg = {w: -nq.w, x: -nq.x, y: -nq.y, z: -nq.z};
+        state.normalizedQuaternion = `[${nq.w.toFixed(3)}, ${nq.x.toFixed(3)}, ${nq.y.toFixed(3)}, ${nq.z.toFixed(3)}]`;
+        state.pointOnS3 = `(x,y) = (${nq.x.toFixed(3)}, ${nq.y.toFixed(3)})`;
+        state.axisText = `[${aa.axis[0].toFixed(3)}, ${aa.axis[1].toFixed(3)}, ${aa.axis[2].toFixed(3)}]`;
+        state.angleDegText = `${(aa.angle * 180 / Math.PI).toFixed(2)} deg`;
+        text.innerHTML =
+            `<b>quaternion q</b> = [${state.w.toFixed(3)}, ${state.x.toFixed(3)}, ${state.y.toFixed(3)}, ${state.z.toFixed(3)}]<br>` +
+            `<b>normalized quaternion</b> = ${state.normalizedQuaternion}<br>` +
+            `-q = [${neg.w.toFixed(3)}, ${neg.x.toFixed(3)}, ${neg.y.toFixed(3)}, ${neg.z.toFixed(3)}]<br>` +
+            `<b>rotation axis</b> = ${state.axisText}<br>` +
+            `<b>rotation angle</b> = ${state.angleDegText}`;
+        drawS3Projection(nq);
+        refreshGui();
+    }
+
+    function drawBasisVectors(q) {
+        function drawVisibleVector(start, end, width, color, opacity, tipRadius=0.03) {
+            // render_through_other_objects=true keeps vectors visible from all view angles
+            engine.draw_debug_line(start, end, true, width, color, opacity);
+            engine.draw_debug_sphere(end, tipRadius, color, opacity, 12);
+        }
+        function drawTexturedSphere(radius=1.0) {
+            // Gentle texture: faint great circles + latitude rings.
+            const ringColor = 0x5f77aa;
+            const ringOpacity = 0.22;
+            const segments = 72;
+
+            const drawRing = (pointFromAngle) => {
+                let prev = pointFromAngle(0);
+                for (let s = 1; s <= segments; s++) {
+                    const t = (2 * Math.PI * s) / segments;
+                    const curr = pointFromAngle(t);
+                    engine.draw_debug_line(prev, curr, false, 0.003, ringColor, ringOpacity);
+                    prev = curr;
+                }
+            };
+
+            // Great circles in XY, XZ, YZ planes.
+            drawRing((t) => [radius * Math.cos(t), radius * Math.sin(t), 0]);
+            drawRing((t) => [radius * Math.cos(t), 0, radius * Math.sin(t)]);
+            drawRing((t) => [0, radius * Math.cos(t), radius * Math.sin(t)]);
+
+            // A few latitude rings for extra shape cue.
+            const latitudes = [-0.6, -0.3, 0.3, 0.6];
+            for (const z of latitudes) {
+                const ringR = radius * Math.sqrt(Math.max(0, 1 - z * z));
+                drawRing((t) => [ringR * Math.cos(t), ringR * Math.sin(t), z * radius]);
+            }
+        }
+
+        const i = [1, 0, 0], j = [0, 1, 0], k = [0, 0, 1];
+        const fi = applyQuaternionToObject(i, q);
+        const fj = applyQuaternionToObject(j, q);
+        const fk = applyQuaternionToObject(k, q);
+
+        engine.draw_debug_sphere([0, 0, 0], 1.0, 0x9cb8ff, 0.12, 28);
+        drawTexturedSphere(1.0);
+
+        drawVisibleVector([0, 0, 0], i, 0.008, 0xff9999, 0.70, 0.018);
+        drawVisibleVector([0, 0, 0], j, 0.008, 0x99dd99, 0.70, 0.018);
+        drawVisibleVector([0, 0, 0], k, 0.008, 0x9999ff, 0.70, 0.018);
+
+        drawVisibleVector([0, 0, 0], fi, 0.020, 0xdd3333, 1.0, 0.028);
+        drawVisibleVector([0, 0, 0], fj, 0.020, 0x22aa22, 1.0, 0.028);
+        drawVisibleVector([0, 0, 0], fk, 0.020, 0x3366ff, 1.0, 0.028);
+
+        const axis = quaternionToAxisAngle(q).axis;
+        engine.draw_debug_line(
+            [-2 * axis[0], -2 * axis[1], -2 * axis[2]],
+            [2 * axis[0], 2 * axis[1], 2 * axis[2]],
+            true,
+            0.01,
+            0xaa00dd,
+            0.95
+        );
+    }
+
+    function frame() {
+        const now = performance.now();
+        const dt = (now - lastTime) / 1000;
+        lastTime = now;
+
+        if (slerpOn) {
+            slerpT = Math.min(1, slerpT + dt * state.slerpSpeed);
+            const q1 = normalizeQuaternion({w: state.q1_w, x: state.q1_x, y: state.q1_y, z: state.q1_z});
+            const q2 = normalizeQuaternion({w: state.q2_w, x: state.q2_x, y: state.q2_y, z: state.q2_z});
+            target = slerpQuat(q1, q2, slerpT);
+            if (slerpT >= 1) { slerpOn = false; }
+        }
+
+        const blend = 1 - Math.exp(-state.smoothing * dt);
+        current = slerpQuat(current, target, blend);
+
+        updateReadout(current);
+        drawBasisVectors(current);
+    }
+
+    updateReadout(current);
+    engine.animation_loop(frame);
+</script>
+</body>
+</html>
